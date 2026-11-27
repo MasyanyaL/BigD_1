@@ -2,13 +2,13 @@ from ultralytics import YOLO
 
 
 def main():
-    model = YOLO("models/best2.pt")
+    model = YOLO("models/best0611fire.pt")
 
     # Прогоняем валидацию при разных порогах
     for conf in [0.30, 0.50, 0.70]:
         print(f"\n--- Тестирование с conf={conf} ---")
 
-        metrics = model.val(data="configs/dataset1.yaml", conf=conf)
+        metrics = model.val(data="configs/dataset2.yaml", conf=conf)
 
         p = metrics.box.mp
         r = metrics.box.mr

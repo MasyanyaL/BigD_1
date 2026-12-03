@@ -11,8 +11,6 @@ video:
 models:
   # Порог для события "person in restricted zone"
   person_confidence: 0.50
-  # Порог для события fire
-  fire_confidence: 0.45
 
   # Для каждой модели: enabled -> участвует ли в агрегаторе (этап 4)
   general:
@@ -22,7 +20,7 @@ models:
     # Порог детектора, когда включён ByteTrack (ему нужны и слабые рамки).
     # Итоговый порог события задаёт person_confidence.
     track_confidence: 0.25
-    allowed_classes: [person, car, '''truck, bus, motorcycle, bicycle''']
+    allowed_classes: [person, car, truck, bus, motorcycle, bicycle]
 
   ppe:
     enabled: true
@@ -39,9 +37,9 @@ models:
 
   spill:
     enabled: true
-    path: "models/spill.pt"
-    confidence: 0.3
-    allowed_classes: [Spill]
+    path: "models/bestspill2.pt"
+    confidence: 0.4
+    allowed_classes: [oil]
 
 tracking:
   tracker: "configs/bytetrack.yaml"
@@ -98,9 +96,55 @@ storage:
 demo:
   panel_width: 320
   sources:
-    models: "datav/forest_fire.mp4" #smoke2 madrid.mov
+    models: "datav/spill2.mp4" #smoke2 madrid.mov forest_fire spill3
     tracking: "datav/ball.mp4"  #skater.mp4
     ppe: "datav/workers.mov"  #завод2.mp4
+
+#этап 7
+fire_smoke:
+  min_area_ratio: 0.0005        # доля площади кадра; мелкие блики и шум отсекаются
+  fire:
+    confidence: 0.45
+    confirmation_n: 3
+    confirmation_m: 5
+    cooldown_sec: 30
+    color_check:                #против фар, ламп, экранов
+      enabled: false
+      min_ratio: 0.12
+  smoke:
+    confidence: 0.35
+    confirmation_n: 4
+    confirmation_m: 8
+    cooldown_sec: 30
+
+#этап 8: разлив, person_detected, журналы
+spill:
+  enabled: true
+  confidence: 0.6
+  confirmation_n: 3
+  confirmation_m: 5
+  cooldown_sec: 60
+  min_area_ratio: 0.002
+
+person_detected:
+  enabled: true
+  confirmation_n: 3
+  confirmation_m: 5
+  cooldown_sec: 30
+
+logging:
+  dir: "logs"
+  level: "INFO"
+  max_bytes: 5000000
+  backup_count: 5
+
+#этап 9: сервис
+service:
+  source: "${CAMERA_SOURCE}"     # пусто -> camera.source
+  loop_video: true               # видеофайл по кругу
+  realtime: true                 # файл не быстрее своего FPS
+  monitor_interval_sec: 10
+
 
 
 #camera:

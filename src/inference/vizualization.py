@@ -25,7 +25,7 @@ COLORS = {
     "smoke": (128, 128, 128),
 
     # Spill
-    "Spill": (0, 255, 255),
+    "oil": (0, 255, 255),
 }
 
 _COLORS_LOWER = {name.lower(): color for name, color in COLORS.items()}

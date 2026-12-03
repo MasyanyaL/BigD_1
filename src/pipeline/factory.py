@@ -3,12 +3,19 @@ from __future__ import annotations
 import logging
 
 from src.analytics.ppe import PPEAnalyzer
+from src.events.detection_engine import (
+    DetectionEventEngine,
+    filters_from_config,
+    rules_from_config,
+)
 from src.events.engine import EventEngine
 from src.events.ppe_engine import PPEEventEngine
 from src.events.storage import EventStorage, NullStorage
 from src.inference.agregator import DetectionAggregator
 from src.inference.detector import Detector
+from src.pipeline.pipeline import VisionPipeline
 from src.tracking import TrackedDetector
+
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +27,7 @@ class PipelineBuilder:
     ничего не дублируя. Модели загружаются лениво и кэшируются.
     """
 
-    def __init__(self, config: dict, save_events: bool = True) -> None:
+    def __init__(self, config: dict, save_events: bool = True, storage=None) -> None:
         self.config = config
         self.save_events = save_events
 
@@ -28,7 +35,9 @@ class PipelineBuilder:
         self._aggregator: DetectionAggregator | None = None
         self._engines: dict[str, EventEngine] | None = None
         self._ppe_engine: PPEEventEngine | None = None
-        self._storage = None
+        self._detection_engine: DetectionEventEngine | None = None
+        self._pipeline: VisionPipeline | None = None
+        self._storage = storage  # можно передать готовое (MemoryStorage в тестах)
 
     # ---------- хранилище ----------
 
@@ -138,5 +147,48 @@ class PipelineBuilder:
             self._ppe_engine = PPEEventEngine(self.config, analyzer, storage=self.storage)
 
         return self._ppe_engine
+
+    # ---------- дым / огонь / разлив / person_detected (этапы 7-8) ----------
+    def detection_engine(self) -> DetectionEventEngine:
+        if self._detection_engine is None:
+            rules = rules_from_config(self.config, available_models=set(self.model_names()))
+            self._detection_engine = DetectionEventEngine(
+                self.config,
+                rules,
+                storage=self.storage,
+                filters=filters_from_config(self.config),
+            )
+        return self._detection_engine
+
+        # ---------- единый конвейер (этап 8) ----------
+
+    def pipeline(self) -> VisionPipeline:
+        """Полный конвейер: общая модель с трекингом + fire_smoke + spill + СИЗ + события."""
+        if self._pipeline is None:
+            names = self.model_names()
+
+            if "general" not in names:
+                raise KeyError("Для конвейера нужна включённая модель 'general'")
+
+            detectors = {"general": self.detector("general", tracking=True)}
+            for name in names:
+                if name not in ("general", "ppe"):  # ppe работает по crop внутри ppe_engine
+                    detectors[name] = self.detector(name)
+
+            self._pipeline = VisionPipeline(
+                config=self.config,
+                detectors=detectors,
+                zones_norm=self.zones_norm(),
+                zone_engines={
+                    zone_id: EventEngine(self.config, zone_id=zone_id, storage=self.storage)
+                    for zone_id in self.zones_norm()
+                },
+                ppe_engine=self.ppe_engine() if "ppe" in names else None,
+                detection_engine=self.detection_engine(),
+                storage=self.storage,
+            )
+
+        return self._pipeline
+
 
 

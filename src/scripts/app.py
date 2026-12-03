@@ -15,9 +15,14 @@ from pathlib import Path
 
 import cv2
 
+import cv2
+import numpy as np
+
+from src.capture.camera_monitor import CameraSupervisor
 from src.capture.video_capture import VideoSource, resolve_source
 from config import DEFAULT_CONFIG_PATH, load_config
-from src.scripts.panel import compose, draw_mini_overlay, render_panel
+from src.logging.setup import setup_logging
+from src.scripts.panel import BAD, compose, draw_mini_overlay, render_panel
 from src.scripts.stages import STAGES, Stage, StageOutput
 from src.monitoring.fps import FPSMeter
 from src.pipeline.factory import PipelineBuilder
@@ -25,10 +30,13 @@ from src.pipeline.factory import PipelineBuilder
 logger = logging.getLogger(__name__)
 
 WINDOW = "Industrial Vision - Demo"
-STAGE_KEYS = {ord("1"): "models", ord("2"): "tracking", ord("3"): "ppe"}
+STAGE_KEYS = {
+    ord("1"): "models", ord("2"): "tracking", ord("3"): "ppe",
+    ord("4"): "fire", ord("5"): "pipeline",
+}
 FOOTER = [
-    "1 models  2 tracking  3 ppe",
-    "SPACE pause  R restart",
+    "1 models 2 track 3 ppe 4 fire 5 all",
+    "SPACE pause  R restart  X outage",
     "H panel  S screenshot  Q quit",
 ]
 
@@ -81,6 +89,7 @@ class DemoApp:
         self.canvas = None
         self.message = ""
         self.message_until = 0.0
+        self._last_shape: tuple | None = None
 
     # ---------- источник и этапы ----------
 
@@ -98,10 +107,22 @@ class DemoApp:
             )
         return resolve_source(value)
 
-    def _open_source(self, stage_key: str) -> VideoSource:
-        source = VideoSource(self.source_for(stage_key), reconnect_sec=self.reconnect_sec)
-        source.open()
-        return source
+    def _open_source(self, stage_key: str) -> CameraSupervisor:
+        video = VideoSource(self.source_for(stage_key), reconnect_sec=self.reconnect_sec)
+
+        try:
+            video.open()
+        except Exception:
+            if video.is_file:
+                raise                      # нет файла — это ошибка конфигурации
+            logger.warning("Камера недоступна при старте, будет переподключение")
+
+        return CameraSupervisor(
+            video,
+            camera_id=self.config.get("camera", {}).get("id", "cam_unknown"),
+            storage=self.builder.storage,
+            reconnect_sec=self.reconnect_sec,
+        )
 
     def switch_stage(self, key: str) -> bool:
         """Переключает этап. При ошибке остаётся на прежнем и показывает сообщение."""
@@ -150,6 +171,7 @@ class DemoApp:
 
         head = [
             ("Stage", self.stage.key),
+            ("Camera", getattr(self.source, "status", "-")),
             ("FPS", f"{fps:.1f}"),
             ("Latency", f"{proc_ms:.0f} ms"),
             ("Frame", frame_text),
@@ -171,6 +193,13 @@ class DemoApp:
             events = self.stage.recent_events()[:2]
             self.canvas = draw_mini_overlay(image, lines + events)
 
+    def _show_no_signal(self) -> None:
+        shape = self._last_shape or (480, 854, 3)
+        blank = np.zeros(shape, np.uint8)
+        cv2.putText(blank, "NO SIGNAL - reconnecting...", (30, shape[0] // 2),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 2, cv2.LINE_AA)
+        self._render(StageOutput(blank, [("Camera", "LOST", BAD)]), shape, 0.0, 0.0)
+
     def _step(self) -> bool:
         """Читает и обрабатывает следующий кадр. False — завершить работу."""
         assert self.source is not None and self.stage is not None
@@ -184,7 +213,12 @@ class DemoApp:
             self._restart()
             return True
 
+        if frame is None:  # нет сигнала: камера переподключается
+            self._show_no_signal()
+            return True
+
         frame = resize_to_width(frame, self.max_width)
+        self._last_shape = frame.shape
         ts = (
             self.frame_idx / self.video_fps
             if self.source.is_file and self.video_fps > 0
@@ -211,6 +245,9 @@ class DemoApp:
             self.paused = not self.paused
         elif key == ord("r"):
             self._restart()
+        elif key == ord("x") and hasattr(self.source, "simulate_outage"):
+            self.source.simulate_outage(5.0)  # безопасная имитация обрыва камеры
+            self._notify("Simulated outage 5 s")
         elif key == ord("h"):
             self.show_panel = not self.show_panel
         elif key == ord("s") and self.canvas is not None and self.stage is not None:
@@ -258,9 +295,10 @@ class DemoApp:
 
 
 def main(argv=None) -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = parse_args(argv)
-    DemoApp(args, load_config(args.config)).run()
+    config = load_config(args.config)
+    setup_logging(config)
+    DemoApp(args, config).run()
 
 
 if __name__ == "__main__":

@@ -262,5 +262,99 @@ class PPEStage(Stage):
         return _format_events([self.engine])
 
 
-STAGES = {cls.key: cls for cls in (ModelsStage, TrackingStage, PPEStage)}
+class FireSmokeStage(Stage):
+    """Этап 7: fire/smoke + временное подтверждение n из m + фильтры ложных срабатываний."""
+
+    key = "fire"
+    title = "Fire / smoke + confirmation"
+
+    def enter(self) -> None:
+        self.detector = self.builder.detector("fire_smoke")
+        self.engine = self.builder.detection_engine()
+        self.reset()
+
+    def reset(self) -> None:
+        self.engine.reset()
+
+    def process(self, frame, ts: float) -> StageOutput:
+        detections = self.detector.predict(frame)
+        accepted = {id(d) for d in self.engine.process(frame, detections, now=ts)}
+
+        image = frame.copy()
+        for det in detections:
+            ok = id(det) in accepted
+            label = f"{det.class_name} {det.confidence:.2f}" + ("" if ok else " (filtered)")
+            draw_box(image, det.x1, det.y1, det.x2, det.y2,
+                     get_color(det.class_name) if ok else GRAY, label,
+                     thickness=2 if ok else 1)
+
+        rows: list[tuple] = [("Detections", str(len(detections))), ("Rules", "")]
+        for name, rule in self.engine.rules.items():
+            if rule.model_name != "fire_smoke":
+                continue
+            st = self.engine.status.get(name, {"votes": 0, "window": 0, "n": rule.confirmation_n,
+                                               "m": rule.confirmation_m, "active": False})
+            text = f"{st['votes']}/{st['window']} need {st['n']} of {st['m']}"
+            if st["active"]:
+                text += "  EVENT"
+            rows.append((name, text, colors.BAD if st["active"] else colors.FG if st["votes"] else colors.DIM))
+            rows.append((f"{name} conf>=", f"{rule.min_confidence:.2f}", colors.DIM))
+            if name in self.engine.last_latency:
+                rows.append((f"{name} latency", f"{self.engine.last_latency[name]:.2f} s", colors.DIM))
+
+        rows.append(("Events", str(self.engine.events_total)))
+        return StageOutput(image, rows)
+
+    def recent_events(self) -> list[str]:
+        return _format_events([self.engine])
+
+
+class PipelineStage(Stage):
+    """Этап 8: полный конвейер — все модели, все движки, единые события."""
+
+    key = "pipeline"
+    title = "Full pipeline (all events)"
+
+    def enter(self) -> None:
+        self.pipeline = self.builder.pipeline()
+        self.reset()
+
+    def reset(self) -> None:
+        self.pipeline.reset()
+
+    def process(self, frame, ts: float) -> StageOutput:
+        result = self.pipeline.process(frame, ts)
+        image = draw_detections(result.frame, result.detections)
+
+        for zone_id, polygon in result.polygons.items():
+            engine = self.pipeline.zone_engines.get(zone_id)
+            active = bool(engine and engine.active_events)
+            draw_polygon(image, polygon, color=RED if active else ORANGE,
+                         fill_alpha=0.12 if active else 0.0, label=zone_id)
+
+        for det in result.ppe_detections:
+            draw_box(image, det.x1, det.y1, det.x2, det.y2, get_color(det.class_name),
+                     det.class_name, thickness=1, font_scale=0.4)
+
+        rows: list[tuple] = [("Objects", str(len(result.detections))), ("Rules", "")]
+
+        engine = self.pipeline.detection_engine
+        if engine is not None:
+            for name, st in engine.status.items():
+                text = f"{st['votes']}/{st['window']} (n={st['n']})" + ("  ACTIVE" if st["active"] else "")
+                rows.append((name, text, colors.BAD if st["active"] else colors.FG if st["votes"] else colors.DIM))
+
+        rows.append(("Timing ms", ""))
+        for key in ("preprocess_ms", "inference_ms", "ppe_ms", "event_ms", "total_ms"):
+            rows.append((key[:-3], f"{result.timings_ms.get(key, 0.0):.0f}"))
+
+        rows.append(("Events total", str(self.pipeline.events_total)))
+        return StageOutput(image, rows)
+
+    def recent_events(self) -> list[str]:
+        return _format_events(self.pipeline.event_sources())
+
+
+STAGES = {cls.key: cls for cls in (ModelsStage, TrackingStage, PPEStage, FireSmokeStage, PipelineStage)}
+
 

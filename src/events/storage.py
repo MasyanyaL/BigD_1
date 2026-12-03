@@ -17,8 +17,8 @@ def make_event(
     camera_id: str,
     track_id: int | None,
     confidence: float,
-    bbox: tuple[int, int, int, int] | list[int],
-    point: tuple[float, float],
+    bbox: tuple[int, int, int, int] | list[int] | None,
+    point: tuple[float, float] | None,
     polygon: list | None = None,
     zone_id: str | None = None,
     details: dict | None = None,
@@ -32,9 +32,9 @@ def make_event(
         "confidence": round(float(confidence), 4),
         "track_id": track_id,
         "coordinates": {
-            "x": point[0],
-            "y": point[1],
-            "bbox": [int(v) for v in bbox],
+            "x": point[0] if point is not None else None,
+            "y": point[1] if point is not None else None,
+            "bbox": [int(v) for v in bbox] if bbox is not None else None,
             "polygon": polygon,
         },
         "zone_id": zone_id,
@@ -56,6 +56,28 @@ class NullStorage:
 
     def append(self, event: dict) -> None:
         return None
+
+class MemoryStorage:
+    """События только в памяти: для тестов и scripts/run_scenarios.py."""
+
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    def save(self, event: dict, frame=None):
+        if frame is not None:
+            event["snapshot"] = "memory"
+        self.events.append(event)
+        return None
+
+    def append(self, event: dict) -> None:
+        self.events.append(event)
+
+    def count(self, event_type: str) -> int:
+        return sum(1 for e in self.events if e.get("event_type") == event_type)
+
+    def clear(self) -> None:
+        self.events.clear()
+
 
 
 class EventStorage:
@@ -101,6 +123,94 @@ class EventStorage:
 
         self.append(event)
         return event_dir
+
+        # ---------- чтение для REST API (этап 9) ----------
+
+    def _event_dirs_newest_first(self):
+        days = sorted(
+            self.root.glob("[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]"), reverse=True
+        )
+        for day_dir in days:
+            for event_dir in day_dir.iterdir():
+                if (event_dir / "event.json").is_file():
+                    yield event_dir
+
+    @staticmethod
+    def _read_event(event_dir: Path) -> dict | None:
+        try:
+            with open(event_dir / "event.json", "r", encoding="utf-8") as file:
+                return json.load(file)
+        except (OSError, ValueError):
+            logger.exception("Не удалось прочитать %s", event_dir)
+            return None
+
+    def list_events(
+            self,
+            limit: int = 50,
+            event_type: str | None = None,
+            status: str | None = None,
+            since: str | None = None,
+    ) -> list[dict]:
+        """Последние события (новые сверху). since — ISO-время, status — new/delivered."""
+        events: list[dict] = []
+
+        for event_dir in self._event_dirs_newest_first():
+            event = self._read_event(event_dir)
+            if event is None:
+                continue
+            if event_type and event.get("event_type") != event_type:
+                continue
+            if status and event.get("status") != status:
+                continue
+            if since and event.get("timestamp", "") < since:
+                continue
+            events.append(event)
+
+        events.sort(key=lambda e: e.get("timestamp", ""), reverse=True)
+        return events[: max(1, limit)]
+
+    def event_dir(self, event_id: str) -> Path | None:
+        """Папка события по его ID (None, если нет). Защита от «../» в ID."""
+        if not event_id or any(ch in event_id for ch in "/\\."):
+            return None
+        matches = list(self.root.glob(f"*/*/*/{event_id}"))
+        return matches[0] if matches else None
+
+    def get_event(self, event_id: str) -> dict | None:
+        folder = self.event_dir(event_id)
+        return self._read_event(folder) if folder is not None else None
+
+    def snapshot_path(self, event_id: str) -> Path | None:
+        folder = self.event_dir(event_id)
+        if folder is None:
+            return None
+        path = folder / "snapshot.jpg"
+        return path if path.is_file() else None
+
+    def mark_status(self, event_id: str, status: str) -> dict | None:
+        """Меняет status в event.json (new -> delivered). Возвращает обновлённое событие."""
+        folder = self.event_dir(event_id)
+        event = self._read_event(folder) if folder is not None else None
+        if event is None:
+            return None
+
+        event["status"] = status
+        with open(folder / "event.json", "w", encoding="utf-8") as file:
+            json.dump(event, file, ensure_ascii=False, indent=2)
+        return event
+
+    def count_by_status(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for event_dir in self._event_dirs_newest_first():
+            event = self._read_event(event_dir)
+            if event is not None:
+                key = event.get("status", "new")
+                counts[key] = counts.get(key, 0) + 1
+        return counts
+
+    def disk_usage_mb(self) -> float:
+        total = sum(f.stat().st_size for f in self.root.rglob("*") if f.is_file())
+        return round(total / (1024 * 1024), 2)
 
     def _purge_old(self) -> None:
         """Удаляет JSONL-индексы и папки YYYY/MM/DD старше retention_days."""

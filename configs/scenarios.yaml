@@ -1,0 +1,44 @@
+# Сценарии для  python -m scripts.run_scenarios
+# expect: тип события -> условие по числу событий за весь ролик (">=1", "==0", 0)
+# max_latency_sec: максимум времени от первого признака до события
+scenarios:
+  - id: T-04
+    title: Человек входит в ROI
+    video: datav/skater.mp4
+    expect: {person_in_restricted_zone: ">=1"}
+
+  - id: T-07
+    title: Каска отсутствует
+    video: datav/завод2.mp4
+    expect: {ppe_helmet_missing: ">=1"}
+
+  - id: T-10
+    title: Дым на тестовом видео
+    video: datav/проба.mp4
+    expect: {smoke_detected: ">=1"}
+    max_latency_sec: {smoke_detected: 5}
+
+  - id: T-11
+    title: Туман / Облака (negative)
+    video: datav/cloud.mov
+    expect: {smoke_detected: 0}
+
+  - id: T-12
+    title: Огонь на тестовом видео
+    video: datav/проба.mp4
+    expect: {fire_detected: ">=1"}
+
+  - id: T-13
+    title: Фары / вспышки (negative)
+    video: datav/завод1.mp4
+    expect: {fire_detected: 0}
+
+  - id: T-14
+    title: Имитация разлива
+    video: datav/spill2.mp4
+    expect: {spill_detected: ">=1"}
+
+  - id: T-15
+    title: Вода / мокрая поверхность (negative)
+    video: datav/water3.mov
+    expect: {spill_detected: 0}

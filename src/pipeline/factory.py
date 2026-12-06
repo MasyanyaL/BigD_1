@@ -49,6 +49,7 @@ class PipelineBuilder:
                 self._storage = EventStorage(
                     root=storage_cfg.get("root", "events"),
                     retention_days=int(storage_cfg.get("retention_days", 30)),
+                    min_free_mb=float(storage_cfg.get("min_free_mb", 200)),
                 )
             else:
                 self._storage = NullStorage()
@@ -77,6 +78,9 @@ class PipelineBuilder:
                 confidence=float(cfg["confidence"]),
                 model_name=name,
                 allowed_classes=cfg.get("allowed_classes"),
+                device=cfg.get("device"),
+                half=bool(cfg.get("half", False)),
+                imgsz=cfg.get("imgsz"),
             )
 
             if tracking:

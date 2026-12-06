@@ -14,8 +14,6 @@ import time
 from pathlib import Path
 
 import cv2
-
-import cv2
 import numpy as np
 
 from src.capture.camera_monitor import CameraSupervisor

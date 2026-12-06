@@ -50,7 +50,7 @@ class SystemMonitor:
     def __init__(self, disk_path: str = ".") -> None:
         self.disk_path = disk_path
         self.process = psutil.Process()
-        psutil.cpu_percent(interval=None)   # первый вызов всегда 0.0 — «прогреваем»
+        psutil.cpu_percent(interval=None)   # первый вызов всегда 0.0 - «прогреваем»
 
     def snapshot(self) -> dict:
         memory = psutil.virtual_memory()
@@ -68,40 +68,58 @@ class SystemMonitor:
 
 
 class SystemMonitorThread(threading.Thread):
-    """Раз в interval_sec пишет срез в system_monitor.log и в RuntimeState."""
+    """Раз в interval_sec пишет срез в system_monitor.log и в RuntimeState. Поток не умирает от ошибок."""
 
-    def __init__(self, monitor: SystemMonitor, state=None, interval_sec: float = 10.0) -> None:
+    def __init__(
+        self,
+        monitor: SystemMonitor,
+        state=None,
+        interval_sec: float = 10.0,
+        temp_warn_c: float = 85.0,
+        disk_warn_gb: float = 1.0,
+    ) -> None:
         super().__init__(name="system-monitor", daemon=True)
         self.monitor = monitor
         self.state = state
         self.interval_sec = interval_sec
+        self.temp_warn_c = temp_warn_c
+        self.disk_warn_gb = disk_warn_gb
+        self._disk_low = False
         self._stop_event = threading.Event()
+
+    def _tick(self) -> None:
+        snap = self.monitor.snapshot()
+        if self.state is not None:
+            self.state.set_system(snap)
+
+        fps = getattr(self.state, "fps", None)
+        logger.info(
+            "FPS %s CPU %.0f%% RAM %.0f%% (процесс %d МБ) диск свободно %.1f ГБ температура %s GPU %s",
+            "-" if fps is None else f"{fps:.1f}",
+            snap["cpu_percent"], snap["ram_percent"], snap["process_rss_mb"],
+            snap["disk_free_gb"], snap["temperature_c"], snap["gpu"],
+        )
+
+        temp = snap["temperature_c"]
+        if temp is not None and temp >= self.temp_warn_c:
+            logger.warning("Высокая температура %.1f °C: возможен thermal throttling", temp)
+
+        if snap["disk_free_gb"] < self.disk_warn_gb:
+            if not self._disk_low:
+                logger.critical("Мало места на диске: %.1f ГБ", snap["disk_free_gb"])
+            self._disk_low = True
+        elif self._disk_low:
+            logger.info("Место на диске восстановлено: %.1f ГБ", snap["disk_free_gb"])
+            self._disk_low = False
 
     def run(self) -> None:
         while not self._stop_event.is_set():
-            snap = self.monitor.snapshot()
-            if self.state is not None:
-                self.state.set_system(snap)
-
-            fps = getattr(self.state, "fps", None)
-            logger.info(
-                "FPS %s CPU %.0f%% RAM %.0f%% (процесс %d МБ) диск свободно %.1f ГБ температура %s GPU %s",
-                "-" if fps is None else f"{fps:.1f}",
-                snap["cpu_percent"], snap["ram_percent"], snap["process_rss_mb"],
-                snap["disk_free_gb"], snap["temperature_c"], snap["gpu"],
-            )
-
-            if snap["temperature_c"] is not None and snap["temperature_c"] >= 85:
-                logger.warning("Высокая температура %.1f °C: возможен thermal throttling", snap["temperature_c"])
-            if snap["disk_free_gb"] < 1.0:
-                if not self._disk_low:
-                    logger.critical("Мало места на диске: %.1f ГБ", snap["disk_free_gb"])
-                self._disk_low = True
-            elif self._disk_low:
-                logger.info("Место на диске восстановлено: %.1f ГБ", snap["disk_free_gb"])
-                self._disk_low = False
-
+            try:
+                self._tick()
+            except Exception:
+                logger.exception("Ошибка в потоке мониторинга")
             self._stop_event.wait(self.interval_sec)
 
     def stop(self) -> None:
         self._stop_event.set()
+

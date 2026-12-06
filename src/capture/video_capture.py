@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 
 import cv2
 
+from src.capture.utils import mask_source
+
 logger = logging.getLogger(__name__)
+
+# RTSP по TCP: меньше потерь пакетов и «рассыпанной» картинки, чем по UDP
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
 _STREAM_PREFIXES = ("rtsp://", "rtsps://", "http://", "https://")
 
@@ -36,8 +42,6 @@ class VideoSource:
         self.reconnect_sec = reconnect_sec
         self.cap: cv2.VideoCapture | None = None
 
-    # ---------- свойства ----------
-
     @property
     def is_file(self) -> bool:
         """Видеофайл (конец файла = EOF), а не камера / сетевой поток."""
@@ -45,7 +49,6 @@ class VideoSource:
 
     @property
     def fps(self) -> float:
-        """FPS источника (0.0, если неизвестен)."""
         if self.cap is None:
             return 0.0
         value = float(self.cap.get(cv2.CAP_PROP_FPS) or 0.0)
@@ -53,15 +56,11 @@ class VideoSource:
 
     @property
     def frame_count(self) -> int:
-        """Число кадров файла (0 для камер)."""
         if self.cap is None or not self.is_file:
             return 0
         return max(0, int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
 
-    # ---------- работа с источником ----------
-
     def open(self) -> None:
-        """Открывает источник видео."""
         self.close()
 
         if self.is_file and not Path(self.source).is_file():
@@ -71,12 +70,15 @@ class VideoSource:
 
         if not self.cap.isOpened():
             self.close()
-            raise RuntimeError(f"Не удалось открыть источник видео: {self.source}")
+            raise RuntimeError(f"Не удалось открыть источник видео: {mask_source(self.source)}")
 
-        logger.info("Источник видео открыт: %s", self.source)
+        if not self.is_file:
+            # Буфер в 1 кадр: иначе при медленном конвейере копится многосекундная задержка
+            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        logger.info("Источник видео открыт: %s", mask_source(self.source))
 
     def restart(self) -> None:
-        """Начинает видеофайл заново."""
         self.open()
 
     def read(self):
@@ -93,8 +95,7 @@ class VideoSource:
         if self.is_file:
             raise EOFError(f"Воспроизведение завершено: {self.source}")
 
-        # камера / поток: пытаемся переподключиться
-        logger.warning("Не удалось получить кадр. Переподключение к %s", self.source)
+        logger.warning("Не удалось получить кадр. Переподключение к %s", mask_source(self.source))
         time.sleep(self.reconnect_sec)
         self.open()
 
@@ -102,14 +103,14 @@ class VideoSource:
         ok, frame = self.cap.read()
 
         if not ok or frame is None:
-            raise RuntimeError(f"Видеопоток недоступен после переподключения: {self.source}")
+            raise RuntimeError(
+                f"Видеопоток недоступен после переподключения: {mask_source(self.source)}"
+            )
 
         return frame
 
     def close(self) -> None:
-        """Освобождает ресурсы OpenCV."""
         if self.cap is not None:
             self.cap.release()
             self.cap = None
-            logger.info("Источник видео закрыт: %s", self.source)
-
+            logger.info("Источник видео закрыт: %s", mask_source(self.source))

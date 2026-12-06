@@ -1,16 +1,67 @@
-# Сценарии для  python -m scripts.run_scenarios
-# expect: тип события -> условие по числу событий за весь ролик (">=1", "==0", 0)
-# max_latency_sec: максимум времени от первого признака до события
+# Сценарии для:  python -m src.scripts.run_scenarios --out docs/test_protocol_auto.md
+#
+# expect          тип события -> условие по числу событий за ролик (">=1", "==0", 0)
+# zero            список типов событий, которых на этом ролике быть НЕ должно (ловит ложные срабатывания)
+# max_per_track   максимум событий одного типа на один Track ID
+# max_latency_sec максимум времени от первого признака до события
+# zones           подмена полигона зоны на время сценария (нормированные координаты 0..1)
+# type: outage    имитация потери/восстановления камеры;  type: manual - ручная проверка (строка в протоколе)
+#
+# Ролики лежат в datav/ (в Git не хранятся). Если файла нет - строка получит статус SKIP.
+# НОВЫЕ ролики, которые нужно добавить: cars.mp4, ppe_ok.mp4, smoke_only.mp4, fire_only.mp4,
+# steam.mp4, headlights.mp4 (описание - в README, раздел «Ролики для сценариев»).
 scenarios:
+  - id: T-01
+    title: Человек присутствует
+    video: datav/workers.mov
+    max_frames: 300
+    expect: {person_detected: ">=1"}
+
+  - id: T-02
+    title: Автомобиль присутствует (въезд в зону)
+    video: datav/madrid.mov
+    expect: {vehicle_in_restricted_zone: ">=1"}
+
+  - id: T-03
+    title: Человек вне ROI
+    video: datav/skater.mp4
+    steps: "зона сжата в маленький угол кадра, человек туда не заходит"
+    zones:
+      restricted_01: [[0.0, 0.0], [0.05, 0.0], [0.05, 0.05], [0.0, 0.05]]
+    expect: {person_in_restricted_zone: 0}
+
   - id: T-04
     title: Человек входит в ROI
     video: datav/skater.mp4
     expect: {person_in_restricted_zone: ">=1"}
 
+  - id: T-05
+    title: Человек выходит из ROI (нет повторных событий)
+    video: datav/skater.mp4
+    steps: "run_scenarios + в logs/ai_events.log найти строку «вышел из зоны, событие закрыто» (скриншот)"
+    expect: {person_in_restricted_zone: ">=1"}
+    max_per_track: {person_in_restricted_zone: 1}
+
+  - id: T-06
+    title: Каска присутствует
+    video: datav/ppetest6.2.mp4
+    expect: {ppe_helmet_missing: 0}
+
   - id: T-07
     title: Каска отсутствует
-    video: datav/завод2.mp4
+    video: datav/завод1.mp4
     expect: {ppe_helmet_missing: ">=1"}
+
+  - id: T-08
+    title: Жилет присутствует
+    video: datav/завод2.mp4
+    expect: {ppe_vest_missing: 0}
+
+  - id: T-09
+    title: Жилет отсутствует
+    video: datav/skater.mp4
+    expect: {ppe_vest_missing: ">=1"}
+    zero: [spill_detected, smoke_detected, fire_detected]
 
   - id: T-10
     title: Дым на тестовом видео
@@ -19,19 +70,29 @@ scenarios:
     max_latency_sec: {smoke_detected: 5}
 
   - id: T-11
-    title: Туман / Облака (negative)
+    title: Облака (negative)
     video: datav/cloud.mov
-    expect: {smoke_detected: 0}
+    zero: [smoke_detected]
+
+  - id: T-11b
+    title: Пар / туман / пыль (negative)
+    video: datav/winter2.mov
+    zero: [smoke_detected]
 
   - id: T-12
     title: Огонь на тестовом видео
-    video: datav/проба.mp4
+    video: datav/forest_fire.mp4
     expect: {fire_detected: ">=1"}
 
   - id: T-13
     title: Фары / вспышки (negative)
+    video: datav/turkey-istanbul.mp4
+    zero: [fire_detected]
+
+  - id: T-13b
+    title: Заводской цех, яркие лампы (negative)
     video: datav/завод1.mp4
-    expect: {fire_detected: 0}
+    zero: [fire_detected]
 
   - id: T-14
     title: Имитация разлива
@@ -40,5 +101,88 @@ scenarios:
 
   - id: T-15
     title: Вода / мокрая поверхность (negative)
-    video: datav/water3.mov
-    expect: {spill_detected: 0}
+    video: datav/spill1.mp4
+    zero: [spill_detected, smoke_detected]
+
+  - id: T-16
+    title: Потеря камеры
+    type: outage
+    video: datav/workers.mov
+    steps: "run_scenarios (имитация обрыва 2 с); в logs/camera_errors.log - запись о потере"
+    outage: {at_frame: 20, duration_sec: 2.0, total_frames: 80, reconnect_sec: 0.2}
+    expect: {camera_stream_lost: 1}
+
+  - id: T-17
+    title: Восстановление камеры
+    type: outage
+    video: datav/workers.mov
+    steps: "run_scenarios (имитация обрыва 2 с)"
+    outage: {at_frame: 20, duration_sec: 2.0, total_frames: 80, reconnect_sec: 0.2}
+    expect: {camera_stream_restored: 1}
+
+  - id: T-18
+    title: GET /health
+    type: manual
+    steps: "uvicorn ...; python -m src.scripts.api_check (строка T-18 в docs/api_check.md)"
+    manual_expect: "HTTP 200, status=ok"
+    manual_hint: "вставить результат api_check"
+
+  - id: T-19
+    title: API недоступен внешнему потребителю
+    type: manual
+    steps: "1) запустить сервис, дождаться событий 2) остановить uvicorn (Ctrl+C) 3) посчитать event.json в events/ 4) запустить снова 5) GET /events?status=new"
+    manual_expect: "События не потеряны на диске, после перезапуска API их возвращает со status=new"
+    manual_hint: "вписать число event.json до/после и скриншот"
+
+  - id: T-20
+    title: Сохранение события
+    type: manual
+    steps: "python -m src.scripts.api_check (строка T-20) + открыть папку события в events/"
+    manual_expect: "event.json и snapshot.jpg существуют"
+    manual_hint: "вставить результат api_check и скриншот папки"
+
+
+## Сценарии для  python -m scripts.run_scenarios
+## expect: тип события -> условие по числу событий за весь ролик (">=1", "==0", 0)
+## max_latency_sec: максимум времени от первого признака до события
+#scenarios:
+#  - id: T-04
+#    title: Человек входит в ROI
+#    video: datav/skater.mp4
+#    expect: {person_in_restricted_zone: ">=1"}
+#
+#  - id: T-07
+#    title: Каска отсутствует
+#    video: datav/завод2.mp4
+#    expect: {ppe_helmet_missing: ">=1"}
+#
+#  - id: T-10
+#    title: Дым на тестовом видео
+#    video: datav/проба.mp4
+#    expect: {smoke_detected: ">=1"}
+#    max_latency_sec: {smoke_detected: 5}
+#
+#  - id: T-11
+#    title: Туман / Облака (negative)
+#    video: datav/cloud.mov
+#    expect: {smoke_detected: 0}
+#
+#  - id: T-12
+#    title: Огонь на тестовом видео
+#    video: datav/проба.mp4
+#    expect: {fire_detected: ">=1"}
+#
+#  - id: T-13
+#    title: Фары / вспышки (negative)
+#    video: datav/завод1.mp4
+#    expect: {fire_detected: 0}
+#
+#  - id: T-14
+#    title: Имитация разлива
+#    video: datav/spill2.mp4
+#    expect: {spill_detected: ">=1"}
+#
+#  - id: T-15
+#    title: Вода / мокрая поверхность (negative)
+#    video: datav/water3.mov
+#    expect: {spill_detected: 0}

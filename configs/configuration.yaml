@@ -4,57 +4,69 @@ camera:
   reconnect_sec: 2
 
 video:
-  # Кадр уменьшается до этой ширины ДО инференса (0 = не менять).
-  # min_person_height_px считается уже в пикселях этого кадра.
-  max_width: 1000
+  # Кадр уменьшается (0 = не менять)
+  max_width: 800
 
 models:
-  # Порог для события "person in restricted zone"
+  # Порог события "person in restricted zone"
   person_confidence: 0.50
+  # Порог события "vehicle in restricted zone"
+  vehicle_confidence: 0.45
 
-  # Для каждой модели: enabled -> участвует ли в агрегаторе (этап 4)
+  # device: null = авто (GPU, если есть), cpu, 0 = первая GPU. half: FP16 (только GPU).
+  # imgsz: размер входа; меньше = быстрее на CPU, но хуже мелкие объекты.
   general:
     enabled: true
     path: "models/yolov8n.pt"
     confidence: 0.40
-    # Порог детектора, когда включён ByteTrack (ему нужны и слабые рамки).
-    # Итоговый порог события задаёт person_confidence.
+    # Порог детектора, когда включён ByteTrack
     track_confidence: 0.25
     allowed_classes: [person, car, truck, bus, motorcycle, bicycle]
+    device: null
+    half: false
+    imgsz: 640
 
   ppe:
     enabled: true
-    path: "models/last_last_ppe_yolo8.pt" #last_last_ppe_yolo8.pt
+    path: "models/last_last_ppe_yolo8.pt"
     confidence: 0.30
     allowed_classes: [helmet, no-helmet, no-vest, vest]
-
+    device: null
+    half: false
+    imgsz: 320          # PPE работает по crop человека: маленький вход заметно ускоряет
 
   fire_smoke:
     enabled: true
     path: "models/best0611firedoobuch.pt"
     confidence: 0.35
     allowed_classes: [fire, smoke]
+    device: null
+    half: false
+    imgsz: 640
 
   spill:
     enabled: true
     path: "models/bestspill2.pt"
     confidence: 0.4
     allowed_classes: [oil]
+    device: null
+    half: false
+    imgsz: 640
 
 tracking:
   tracker: "configs/bytetrack.yaml"
 
 ppe:
-  # Какие классы PPE-модели считать каской / жилетом (без учёта регистра,
-  # пробелы и "-" приравниваются к "_"). "no_safety_vest" сюда НЕ входит.
-  helmet_classes: [helmet, no-helmet]
-  vest_classes: [no-vest, vest]
+  # Какие классы PPE-модели означают «СИЗ ЕСТЬ» (без учёта регистра, "-" == "_")
+  # Классы no-helmet / no-vest сюда входить НЕ должны
+  helmet_classes: [helmet]
+  vest_classes: [vest]
 
   # Центр каски должен лежать в верхней доле рамки человека (null = не проверять)
   helmet_max_rel_y: 0.6
 
-  # Минимальная высота рамки человека в пикселях
-  min_person_height_px: 120
+  # Минимальная высота рамки человека в пикселях (при max_width 800 ~ 100 px)
+  min_person_height_px: 100
 
   # Минимальная оценка резкости crop
   min_blur_variance: 20.0
@@ -62,9 +74,8 @@ ppe:
   # Расширение crop относительно рамки человека
   crop_padding: 0.05
 
-  # Анализировать СИЗ каждый N-й кадр (1 = каждый). Окно n из m считается
-  # по ПРОВЕРКАМ, а не по кадрам видео.
-  analyze_every_n_frames: 1
+  # Анализировать СИЗ каждый N-й кадр (1 = каждый). Окно n из m считается по проверкам
+  analyze_every_n_frames: 3
 
   # Подтверждение нарушения: n "нет СИЗ" из последних m проверок
   confirmation_n: 3
@@ -84,32 +95,34 @@ events:
   confirmation_n: 3
   confirmation_m: 5
   cooldown_sec: 10
-  # Через сколько секунд без обновления считаем трек завершённым
   track_ttl_sec: 60
-  missing_frames_threshold: 15 # закрыть событие после 15 кадров без детекции
+  missing_frames_threshold: 15     # закрыть событие после 15 кадров без детекции
 
 storage:
   root: "events"
   retention_days: 30
+  min_free_mb: 200                 # меньше - событие пишется без снимка, а не теряется
 
-#(python -m src.scripts)
+# python -m src.scripts --stage <этап>; --source перекрывает эти значения
 demo:
   panel_width: 320
   sources:
-    models: "datav/spill2.mp4" #smoke2 madrid.mov forest_fire spill3
-    tracking: "datav/ball.mp4"  #skater.mp4
-    ppe: "datav/workers.mov"  #завод2.mp4
+    models: "datav/spill2.mp4"
+    tracking: "datav/skater.mp4"
+    ppe: "datav/workers.mov"
+    fire: "datav/проба.mp4"
+    pipeline: "datav/workers.mov"
 
-#этап 7
+# Этап 7: дым и огонь
 fire_smoke:
-  min_area_ratio: 0.0005        # доля площади кадра; мелкие блики и шум отсекаются
+  min_area_ratio: 0.0005           # мелкие блики и шум отсекаются
   fire:
     confidence: 0.45
     confirmation_n: 3
     confirmation_m: 5
     cooldown_sec: 30
-    color_check:                #против фар, ламп, экранов
-      enabled: false
+    color_check:                   # против фар, ламп, экранов (hard negatives)
+      enabled: true
       min_ratio: 0.12
   smoke:
     confidence: 0.35
@@ -117,14 +130,15 @@ fire_smoke:
     confirmation_m: 8
     cooldown_sec: 30
 
-#этап 8: разлив, person_detected, журналы
+# Этап 8: разлив, person_detected
 spill:
   enabled: true
-  confidence: 0.6
+  confidence: 0.75
   confirmation_n: 3
   confirmation_m: 5
   cooldown_sec: 60
   min_area_ratio: 0.002
+  max_person_overlap: 0.5
 
 person_detected:
   enabled: true
@@ -138,78 +152,11 @@ logging:
   max_bytes: 5000000
   backup_count: 5
 
-#этап 9: сервис
+# Этап 9: сервис
 service:
-  source: "${CAMERA_SOURCE}"     # пусто -> camera.source
-  loop_video: true               # видеофайл по кругу
-  realtime: true                 # файл не быстрее своего FPS
+  source: "${CAMERA_SOURCE}"       # пусто -> camera.source
+  loop_video: true                 # видеофайл по кругу
+  realtime: true                   # файл не быстрее своего FPS
   monitor_interval_sec: 10
-
-
-
-#camera:
-#  id: "${CAMERA_ID:cam_01}"
-#  source: "${CAMERA_SOURCE}"
-#  reconnect_sec: 2
-#
-#models:
-#  # Порог для события "person in restricted zone"
-#  person_confidence: 0.50
-#  # Порог для события fire
-#  fire_confidence: 0.65
-#
-#  general:
-#    path: "models/yolo11n.pt"
-#    confidence: 0.40
-#    allowed_classes: [person, car, truck, bus, motorcycle, bicycle]
-#
-#  ppe:
-#    path: "models/best2.pt"
-#    confidence: 0.30
-#    allowed_classes: [Gloves, Hard_hat, Mask, Safety_boots, Vest]
-#
-#  fire_smoke:
-#    path: "models/firesmokebest.pt"
-#    confidence: 0.40
-#    allowed_classes: [fire, smoke]
-#
-#  spill:
-#    path: "models/spill.pt"
-#    confidence: 0.15
-#    allowed_classes: [Spill]
-#
-#ppe:
-#  # Минимальная высота рамки человека в пикселях
-#  min_person_height_px: 120
-#
-#  # Минимальная оценка резкости crop
-#  min_blur_variance: 20.0
-#
-#  # Расширение crop относительно рамки человека
-#  crop_padding: 0.05
-#
-#  # Подтверждение нарушения
-#  confirmation_n: 3
-#  confirmation_m: 5
-#
-#  # Интервал между повторными событиями одного типа
-#  cooldown_sec: 10
-#
-#zones:
-#  restricted_01:
-#    - [0.15, 0.20]
-#    - [0.85, 0.20]
-#    - [0.90, 0.90]
-#    - [0.10, 0.90]
-#
-#events:
-#  confirmation_n: 3
-#  confirmation_m: 5
-#  cooldown_sec: 10
-#  # Через сколько секунд без обновления считаем трек завершённым
-#  track_ttl_sec: 60
-#  missing_frames_threshold: 15 # закрыть событие после 15 кадров без детекции
-#
-#storage:
-#  root: "events"
-#  retention_days: 30
+  temp_warn_c: 85
+  disk_warn_gb: 1.0                # CRITICAL в журнале, если свободно меньше

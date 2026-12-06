@@ -86,6 +86,11 @@ class VisionPipeline:
             for source in self.event_sources():
                 source.reset()
 
+    def _overlap_ratio(self,a, b) -> float:
+        ix = max(0, min(a.x2, b.x2) - max(a.x1, b.x1))
+        iy = max(0, min(a.y2, b.y2) - max(a.y1, b.y1))
+        return ix * iy / max(1, (a.x2 - a.x1) * (a.y2 - a.y1))
+
     # ---------- обработка кадра ----------
 
     def process(self, frame, ts: float) -> FrameResult:
@@ -124,6 +129,13 @@ class VisionPipeline:
         height, width = frame.shape[:2]
         general = [d for d in detections if d.model_name == self.general_name]
         persons = [d for d in general if d.class_name == "person"]
+        max_overlap = float((self.config.get("spill") or {}).get("max_person_overlap", 0.5))
+        if persons:
+            detections = [
+                d for d in detections
+                if not (d.model_name == "spill"
+                        and any(self._overlap_ratio(d, p) > max_overlap for p in persons))
+            ]
         polygons = {
             zone_id: normalize_to_pixels(points, width, height)
             for zone_id, points in self.zones_norm.items()

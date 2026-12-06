@@ -42,7 +42,12 @@ class VisionService:
 
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._monitor_thread: SystemMonitorThread | None = None
+        self._monitor_thread = SystemMonitorThread(
+            SystemMonitor("."), self.state,
+            interval_sec=float(self.service_cfg.get("monitor_interval_sec", 10)),
+            temp_warn_c=float(self.service_cfg.get("temp_warn_c", 85)),
+            disk_warn_gb=float(self.service_cfg.get("disk_warn_gb", 1.0)),
+        )
 
     @property
     def storage(self):

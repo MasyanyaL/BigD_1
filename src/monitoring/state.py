@@ -1,17 +1,10 @@
 from __future__ import annotations
 
-import re
 import threading
 import time
 
 from src.monitoring.benchmark import LatencyStats
-
-_CREDENTIALS = re.compile(r"(://)[^@/\s]+@")
-
-
-def mask_source(source) -> str:
-    """rtsp://user:password@host/... -> rtsp://***@host/... (пароли не должны попадать в API/логи)."""
-    return _CREDENTIALS.sub(r"\1***@", str(source))
+from src.capture.utils import mask_source
 
 
 class RuntimeState:

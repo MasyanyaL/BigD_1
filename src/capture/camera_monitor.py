@@ -6,6 +6,7 @@ from collections import deque
 from datetime import datetime
 
 from src.events.storage import NullStorage, make_event
+from src.capture.utils import mask_source
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +95,7 @@ class CameraSupervisor:
     # ---------- переходы состояния ----------
 
     def _on_failure(self, exc: Exception) -> None:
-        self.failed_attempts += 1
+        self.last_error = mask_source(f"{type(exc).__name__}: {exc}")
         self.last_error = f"{type(exc).__name__}: {exc}"
 
         if self.status != STATUS_LOST:
@@ -102,7 +103,7 @@ class CameraSupervisor:
             self.lost_since = self._clock()
             logger.error("Потеряно соединение с камерой %s: %s", self.camera_id, self.last_error)
             self._emit("camera_stream_lost", self._last_frame, {
-                "source": str(getattr(self.video, "source", "")),
+                "source": mask_source(getattr(self.video, "source", "")),
                 "error": self.last_error,
             })
         else:
@@ -120,7 +121,7 @@ class CameraSupervisor:
                 "Соединение с камерой %s восстановлено, простой %.1f с", self.camera_id, downtime
             )
             self._emit("camera_stream_restored", frame, {
-                "source": str(getattr(self.video, "source", "")),
+                "source": mask_source(getattr(self.video, "source", "")),
                 "downtime_sec": round(downtime, 3),
                 "failed_attempts": self.failed_attempts,
             })

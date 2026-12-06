@@ -57,15 +57,17 @@ class NullStorage:
     def append(self, event: dict) -> None:
         return None
 
-class MemoryStorage:
-    """События только в памяти: для тестов и scripts/run_scenarios.py."""
 
-    def __init__(self) -> None:
-        self.events: list[dict] = []
+class MemoryStorage:
+    """События только в памяти: для сценариев и тестов."""
+
+    def __init__(self):
+        self.events = []
 
     def save(self, event: dict, frame=None):
         if frame is not None:
             event["snapshot"] = "memory"
+
         self.events.append(event)
         return None
 
@@ -73,10 +75,14 @@ class MemoryStorage:
         self.events.append(event)
 
     def count(self, event_type: str) -> int:
-        return sum(1 for e in self.events if e.get("event_type") == event_type)
+        return sum(
+            1 for event in self.events
+            if event.get("event_type") == event_type
+        )
 
     def clear(self) -> None:
         self.events.clear()
+
 
 
 
@@ -89,12 +95,24 @@ class EventStorage:
     append() -> только строка в индексе
     """
 
-    def __init__(self, root: str = "events", retention_days: int = 30):
+    def __init__(
+            self,
+            root: str = "events",
+            retention_days: int = 30,
+            min_free_mb: float = 200.0,
+    ):
         self.root = Path(root)
         self.retention_days = retention_days
+        self.min_free_mb = min_free_mb
 
         self.root.mkdir(parents=True, exist_ok=True)
         self._purge_old()
+
+    def _disk_ok(self) -> bool:
+        try:
+            return shutil.disk_usage(self.root).free / 1024 ** 2 >= self.min_free_mb
+        except OSError:
+            return True
 
     def _today_file(self) -> Path:
         return self.root / f"{datetime.now().date().isoformat()}.jsonl"
@@ -114,9 +132,20 @@ class EventStorage:
         event_dir.mkdir(parents=True, exist_ok=True)
 
         if frame is not None:
-            snap = event_dir / "snapshot.jpg"
-            cv2.imwrite(str(snap), frame)
-            event["snapshot"] = str(snap.relative_to(self.root))
+            h, w = frame.shape[:2]
+            c = event.get("coordinates") or {}
+            if c.get("x") is not None and c.get("y") is not None:
+                c["x_norm"] = round(c["x"] / w, 4)
+                c["y_norm"] = round(c["y"] / h, 4)
+                c["frame_size"] = [w, h]
+
+            if self._disk_ok():
+                snap = event_dir / "snapshot.jpg"
+                if cv2.imwrite(str(snap), frame):
+                    event["snapshot"] = str(snap.relative_to(self.root))
+            else:
+                logger.error("Мало места на диске: событие %s сохранено без снимка", event["event_id"])
+                event["details"] = {**(event.get("details") or {}), "snapshot_skipped": "low_disk"}
 
         with open(event_dir / "event.json", "w", encoding="utf-8") as file:
             json.dump(event, file, ensure_ascii=False, indent=2)
@@ -243,114 +272,3 @@ class EventStorage:
                 continue
             except OSError:
                 logger.exception("Не удалось удалить папку: %s", day_dir)
-
-
-
-
-# import cv2
-# import re
-# import json
-# import logging
-# from datetime import datetime, timedelta, timezone
-# from pathlib import Path
-#
-# logger = logging.getLogger(__name__)
-#
-#
-# class EventStorage:
-#     """
-#     Хранилище событий системы мониторинга.
-#
-#     Каждое событие сохраняется отдельной строкой
-#     в JSONL-файл текущей даты.
-#     """
-#
-#     def __init__(self, root: str = "events", retention_days: int = 30):
-#         self.root = Path(root)
-#         self.retention_days = retention_days
-#
-#         # Создаём директорию для событий, если её нет.
-#         self.root.mkdir(parents=True, exist_ok=True)
-#
-#         # Удаляем старые файлы при создании хранилища.
-#         self._purge_old()
-#
-#     def _today_file(self) -> Path:
-#         """
-#         Возвращает путь к JSONL-файлу текущей даты.
-#         Например: events/2026-11-01.jsonl
-#         """
-#         today = datetime.now().date().isoformat()
-#         return self.root / f"{today}.jsonl"
-#
-#     def append(self, event: dict) -> None:
-#         """Добавляет событие в ежедневный JSONL-файл."""
-#
-#         line = json.dumps(
-#             event,
-#             ensure_ascii=False,
-#         )
-#
-#         with open(
-#                 self._today_file(),
-#                 "a",
-#                 encoding="utf-8",
-#         ) as file:
-#             file.write(line + "\n")
-#
-#         logger.info(
-#             "Событие сохранено: %s",
-#             event.get("type"),
-#         )
-#
-#     def save(self, event: dict, frame=None) -> Path:
-#         ts = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
-#         event_dir = self.root / f"{ts:%Y}" / f"{ts:%m}" / f"{ts:%d}" / event["event_id"]
-#         event_dir.mkdir(parents=True, exist_ok=True)
-#
-#         if frame is not None:
-#             snap = event_dir / "snapshot.jpg"
-#             cv2.imwrite(str(snap), frame)
-#             event["snapshot"] = str(snap.relative_to(self.root))
-#
-#         with open(event_dir / "event.json", "w", encoding="utf-8") as f:
-#             json.dump(event, f, ensure_ascii=False, indent=2)
-#
-#         return event_dir
-#
-#     def _purge_old(self) -> None:
-#         """
-#         Удаляет JSONL-файлы старше retention_days.
-#         """
-#         if self.retention_days <= 0:
-#             return
-#
-#         cutoff_date = (
-#             datetime.now().date() -
-#             timedelta(days=self.retention_days)
-#         )
-#
-#         for file_path in self.root.glob("*.jsonl"):
-#             try:
-#                 file_date = datetime.strptime(
-#                     file_path.stem,
-#                     "%Y-%m-%d"
-#                 ).date()
-#
-#                 if file_date < cutoff_date:
-#                     file_path.unlink()
-#                     logger.info(
-#                         "Удалён старый файл событий: %s",
-#                         file_path
-#                     )
-#
-#             except ValueError:
-#                 # Пропускаем файлы с именами,
-#                 # не соответствующими формату даты.
-#                 continue
-#
-#             except OSError:
-#                 logger.exception(
-#                     "Не удалось удалить старый файл: %s",
-#                     file_path
-#                 )
